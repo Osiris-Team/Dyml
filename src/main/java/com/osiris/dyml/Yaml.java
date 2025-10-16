@@ -723,17 +723,6 @@ public class Yaml {
                         unifiedList) {
                     for (int j = 0; j < unifiedModule.getKeys().size(); j++) {
                         if (unifiedModule.getKeys().get(j).equals(newModule.getKeys().get(j))) {
-                            // Not >= because we don't want to get child modules. In the example below we are searching for [g0, g1]:
-                            // g0:
-                            //   g1: <--- Keys as list: [g0, g1]
-                            //     g2: <--- Keys as list: [g0, g1, g2]
-                            // As you can see above, both contain g0 and g1 in their keys list.
-                            // With >= we ensure, that NOT only the first module is picked as best match, but
-                            // we get to the last child modules position.
-                            // This ensures, that the new module is added to the end of that generation.
-                            // g0:
-                            //   g1-1:
-                            //   g1-2: <---
                             if (j + 1 >= highestCountOfMatchingKeys) { // Since j is the index, add +1 to get the actual count
                                 debugLogger.log(this, "Set bestMatchIndex to " + currentIndex + " because of " + (j + 1) + "x similar keys found in unifiedModule, while searching for " + newModule.getKeys().toString());
                                 bestMatchIndex = currentIndex;
@@ -745,44 +734,62 @@ public class Yaml {
                     currentIndex++;
                 }
 
+                boolean noPrefixFound = highestCountOfMatchingKeys == 0;
 
                 if (highestCountOfMatchingKeys != newModule.getKeys().size() - 1) { // -1 Because we want the parent module
-                    // This means that the 'parent' module has less matching keys and thus cannot be the direct parent.
-                    // Lets imagine we added a new module with these keys [g0, g1, g2, g3], but the loaded file looks like this:
-                    // g0:
-                    //   g1: <---
-                    // In this case the highest count of matching keys is 2: [g0, g1], but the parent should be [g0, g1, g2], aka
-                    // the highest count of matching keys should be 3.
-                    // Thus we need to create and add those missing modules in between, as fillers.
+                    // Need filler parents between existing best match and the new module
                     YamlSection beforeFillerModule = null;
                     for (int i = highestCountOfMatchingKeys; i < newModule.getKeys().size() - 1; i++) { // -1 Because we want the parent module
-                        YamlSection fillerModule = new YamlSection(this, newModule.getKeys().subList(0, i), null, null, null);
-                        bestMatchIndex++; // So that the new filler module gets added in the right position
-                        unifiedList.add(bestMatchIndex, fillerModule);
+                        // Create a filler with keys from 0 to i (inclusive), hence i+1
+                        YamlSection fillerModule = new YamlSection(this, newModule.getKeys().subList(0, i + 1), null, null, null);
+                        if (noPrefixFound) {
+                            unifiedList.add(fillerModule); // append at end to avoid interleaving top-level groups
+                            debugLogger.log(this, "+ Filler at end " + fillerModule.getKeys().toString());
+                        } else {
+                            bestMatchIndex++; // So that the new filler module gets added in the right position
+                            unifiedList.add(bestMatchIndex, fillerModule);
+                            debugLogger.log(this, "+ Filler at index " + bestMatchIndex + " " + fillerModule.getKeys().toString());
+                        }
                         if (beforeFillerModule != null) {
                             beforeFillerModule.addChildSections(fillerModule);
                             fillerModule.setParentSection(beforeFillerModule);
                         }
-                        debugLogger.log(this, "+ Filler at index " + bestMatchIndex + " " + fillerModule.getKeys().toString());
                         beforeFillerModule = fillerModule;
+                    }
+
+                    // Insert the new module after the last filler (its parent)
+                    if (beforeFillerModule != null) {
+                        int parentIndex = unifiedList.indexOf(beforeFillerModule);
+                        unifiedList.add(parentIndex + 1, newModule);
+                        beforeFillerModule.addChildSections(newModule);
+                        newModule.setParentSection(beforeFillerModule);
+                        debugLogger.log(this, "> Insert after filler at index " + (parentIndex + 1) + " " + newModule.getKeys().toString());
+                        continue; // Done with this newModule
                     }
                 }
 
                 try {
-                    YamlSection parent = unifiedList.get(bestMatchIndex);
-                    bestMatchIndex++; // +1 because we currently got the index for the parent, before this module.
-                    unifiedList.add(bestMatchIndex, newModule);
-                    parent.addChildSections(newModule);
-                    newModule.setParentSection(parent);
-                    debugLogger.log(this, "> Insert at index " + bestMatchIndex + " " + newModule.getKeys().toString());
+                    if (noPrefixFound) {
+                        // No shared prefix and no fillers (shouldn't happen for size>1), just append at end
+                        unifiedList.add(newModule);
+                        debugLogger.log(this, "> Append at end (no prefix) " + newModule.getKeys().toString());
+                    } else {
+                        YamlSection parent = unifiedList.get(bestMatchIndex);
+                        bestMatchIndex++; // +1 because we currently got the index for the parent, before this module.
+                        unifiedList.add(bestMatchIndex, newModule);
+                        parent.addChildSections(newModule);
+                        newModule.setParentSection(parent);
+                        debugLogger.log(this, "> Insert at index " + bestMatchIndex + " " + newModule.getKeys().toString());
+                    }
                 } catch (Exception e) {
                     debugLogger.log(this, "! Failed to find parent for: " + newModule.getKeys().toString() + " Probably a new module.");
-                    unifiedList.add(0, newModule); // Can be a completely new >G0 module
-                    debugLogger.log(this, "+ NM " + newModule.getKeys().toString());
+                    unifiedList.add(newModule); // Append at end for new top-level module chains
+                    debugLogger.log(this, "+ NM (append) " + newModule.getKeys().toString());
                 }
             } else {
-                unifiedList.add(0, newModule); // G0 modules get added to the end of the file
-                debugLogger.log(this, "+ NM at G0 " + newModule.getKeys().toString());
+                // G0 modules (single key) should be appended to the end of the file to preserve natural order
+                unifiedList.add(newModule);
+                debugLogger.log(this, "+ NM at G0 (append) " + newModule.getKeys().toString());
             }
         }
 
